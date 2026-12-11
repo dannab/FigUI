@@ -1,3 +1,4 @@
+import { uiText as __uiText } from './i18n'
 import { yieldToEventLoop, type GCodeModel, type Segment, type SegmentTable } from './gcode'
 import { clamp01, getArcGeometry, getArcPoint, RenderLineWriter, type RenderLines } from './gcodeBuild'
 
@@ -53,7 +54,7 @@ export async function buildRotaryRenderLines(
   for (let index = 0; index < segments.length; index++) {
     const seg = segments.get(index), steps = rotarySubdivisionCount(seg)
     total += steps
-    if (total > MAX_ROTARY_RENDER_LINES) throw new Error('Percorso troppo grande per la vista rotativa (oltre 1 milione di tratti).')
+    if (total > MAX_ROTARY_RENDER_LINES) throw new Error(__uiText("lib.gcodeRotary.too_large", "Toolpath too large for rotary view (over 1 million segments)."))
     writer.breakChain()
     let from = rotaryPartPoint(rotaryMotionPoint(seg, 0), setup)
     for (let step = 1; step <= steps; step++) {

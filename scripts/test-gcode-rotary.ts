@@ -66,7 +66,7 @@ for (const plane of [17, 18, 19]) {
   near(rotaryMotionPoint(arc, 0.5).a, 360)
   assert.ok(Number.isFinite(rotaryPartPoint(rotaryMotionPoint(arc, 0.5), DEFAULT_ROTARY_SETUP).z))
 }
-await assert.rejects(buildRotaryRenderLines(parseGCode('G1 A10000000').segments, DEFAULT_ROTARY_SETUP), /troppo grande/)
+await assert.rejects(buildRotaryRenderLines(parseGCode('G1 A10000000').segments, DEFAULT_ROTARY_SETUP), /too large/)
 await assert.rejects(buildRotaryRenderLines(model.segments, DEFAULT_ROTARY_SETUP, () => false), /stale-load/)
 const full = await buildRotaryRenderLines(model.segments, DEFAULT_ROTARY_SETUP)
 assert.equal(full.count, 36004)

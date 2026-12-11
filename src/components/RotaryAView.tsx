@@ -1,3 +1,4 @@
+import { uiText as __uiText, formatUi } from '../lib/i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { GCodeModel } from '../lib/gcode'
 import { buildStatic3DGeometry, type RenderLines } from '../lib/gcodeBuild'
@@ -177,26 +178,28 @@ export function RotaryAView({ model, showRapids, showTool, hiddenTools, fitSigna
   redrawRef.current = draw
   useEffect(draw, [geometry, bounds, point?.x, point?.y, point?.z, showTool, liveUnmatched, setup, cameraVersion, contextVersion, stale])
 
+  const centerLabel = formatUi(__uiText("components.RotaryAView.center", "Center {axis} (mm)"), { axis: setup.axis === 'X' ? 'Y' : 'X' })
+  const centerZLabel = __uiText("components.RotaryAView.center_z", "Center Z (mm)")
   const update = (patch: Partial<RotarySetup>) => setSetup(old => ({ ...old, ...patch }))
   return (
-    <div className="absolute inset-0 z-10 flex flex-col bg-surface" aria-label="Visualizzatore asse A">
+    <div className="absolute inset-0 z-10 flex flex-col bg-surface" aria-label={__uiText("components.RotaryAView.label", "Rotary A viewer")}>
       <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2 text-sm">
-        <strong className="text-accent">A rotativo</strong>
-        <label className="flex items-center gap-1">Parallelo a
+        <strong className="text-accent">{__uiText("components.RotaryAView.title", "Rotary A")}</strong>
+        <label className="flex items-center gap-1">{__uiText("components.RotaryAView.parallel", "Parallel to")}
           <select className="rounded border border-border bg-elevated px-2 py-1" value={setup.axis} onChange={e => update({ axis: e.currentTarget.value as 'X' | 'Y' })}>
             <option value="X">X</option><option value="Y">Y</option>
           </select>
         </label>
-        <button className="btn px-2 py-1 text-xs" onClick={() => setSettingsOpen(v => !v)} aria-expanded={settingsOpen}>Centro e verso</button>
-        <button className="btn px-2 py-1 text-xs" onClick={() => { cameraState.current = { theta: Math.PI / 4, phi: Math.PI / 3, zoom: 1, panX: 0, panY: 0 }; setCameraVersion(v => v + 1) }}>Adatta</button>
+        <button className="btn px-2 py-1 text-xs" onClick={() => setSettingsOpen(v => !v)} aria-expanded={settingsOpen}>{__uiText("components.RotaryAView.setup", "Center and direction")}</button>
+        <button className="btn px-2 py-1 text-xs" onClick={() => { cameraState.current = { theta: Math.PI / 4, phi: Math.PI / 3, zoom: 1, panX: 0, panY: 0 }; setCameraVersion(v => v + 1) }}>{__uiText("components.RotaryAView.fit", "Fit")}</button>
       </div>
       {settingsOpen && <div className="flex flex-wrap items-center gap-3 border-b border-border px-3 py-2 text-xs">
         {(['center', 'centerZ'] as const).map(key => <label key={key} className="flex items-center gap-1">
-          {key === 'center' ? `Centro ${setup.axis === 'X' ? 'Y' : 'X'}` : 'Centro Z'} (mm)
-          <input aria-label={key === 'center' ? 'Centro trasversale' : 'Centro Z'} type="number" step="any" className="w-20 rounded border border-border bg-elevated px-2 py-1" value={setup[key]} onChange={e => { const value = e.currentTarget.valueAsNumber; if (Number.isFinite(value)) update({ [key]: value }) }} />
+          {key === 'center' ? centerLabel : centerZLabel}
+          <input aria-label={key === 'center' ? centerLabel : centerZLabel} type="number" step="any" className="w-20 rounded border border-border bg-elevated px-2 py-1" value={setup[key]} onChange={e => { const value = e.currentTarget.valueAsNumber; if (Number.isFinite(value)) update({ [key]: value }) }} />
         </label>)}
-        <label className="flex items-center gap-1"><input type="checkbox" checked={setup.reverse} onChange={e => update({ reverse: e.currentTarget.checked })} />Inverti verso A</label>
-        <span className="text-text-muted">Z0 al centro: centro Z = 0</span>
+        <label className="flex items-center gap-1"><input type="checkbox" checked={setup.reverse} onChange={e => update({ reverse: e.currentTarget.checked })} />{__uiText("components.RotaryAView.reverse", "Reverse A direction")}</label>
+        <span className="text-text-muted">{__uiText("components.RotaryAView.zero", "Z0 at center: center Z = 0")}</span>
       </div>}
       <div className="relative min-h-0 flex-1">
         <canvas ref={canvasRef} className="absolute inset-0 h-full w-full cursor-grab" style={{ touchAction: 'none' }}
@@ -218,23 +221,23 @@ export function RotaryAView({ model, showRapids, showTool, hiddenTools, fitSigna
           }}
           onPointerUp={() => { drag.current = null }} onPointerCancel={() => { drag.current = null }} />
         {(!lines || error || webglError) && <div role="status" className="absolute inset-0 flex items-center justify-center bg-surface/90 p-4 text-center text-sm">
-          {error ?? (webglError ? 'WebGL non disponibile. Usa la vista XYZ o riattiva WebGL nel browser.' : 'Preparazione del percorso rotativo…')}
+          {error ?? (webglError ? __uiText("components.RotaryAView.webgl", "WebGL unavailable. Use XYZ view or enable WebGL in your browser.") : __uiText("components.RotaryAView.preparing", "Preparing rotary toolpath…"))}
         </div>}
-        <div className="pointer-events-none absolute bottom-2 left-3 text-xs text-text-muted">Pezzo fermo · trascina per ruotare · rotella per zoom · Maiusc per spostare</div>
+        <div className="pointer-events-none absolute bottom-2 left-3 text-xs text-text-muted">{__uiText("components.RotaryAView.controls", "Stationary part · drag to orbit · wheel to zoom · Shift to pan")}</div>
       </div>
       <div className="space-y-2 border-t border-border bg-surface px-3 py-2 text-sm">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono">
-          <span>A {displayedA?.toFixed(2) ?? '—'}°</span><span>Giri {displayedA != null ? (displayedA / 360).toFixed(2) : '—'}</span>
-          <span>Riga {seg?.sourceLine ?? '—'}</span>
-          <span className="text-text-muted">{liveProgress ? 'Posizione macchina' : liveUnmatched ? 'Posizione macchina non agganciata' : 'Anteprima'}</span>
+          <span>A {displayedA?.toFixed(2) ?? '—'}°</span><span>{__uiText("components.RotaryAView.turns", "Turns")} {displayedA != null ? (displayedA / 360).toFixed(2) : '—'}</span>
+          <span>{__uiText("components.RotaryAView.line", "Line")} {seg?.sourceLine ?? '—'}</span>
+          <span className="text-text-muted">{liveProgress ? __uiText("components.RotaryAView.machine", "Machine position") : liveUnmatched ? __uiText("components.RotaryAView.unmatched", "Machine position not matched") : __uiText("components.RotaryAView.preview", "Preview")}</span>
         </div>
         <div className="flex items-center gap-2">
-          <button className="btn px-3 py-1 text-xs" disabled={machineActive || !lines || !!error} onClick={() => { if (fraction >= 1) setFraction(0); setPlaying(v => !v) }}>{playing ? 'Pausa' : 'Riproduci'}</button>
-          <button className="btn px-2 py-1 text-xs" disabled={machineActive} onClick={() => { setPlaying(false); setFraction(0) }}>Inizio</button>
-          <input className="min-w-12 flex-1" aria-label="Scorri percorso A" type="range" min="0" max="1" step="0.00001" value={liveProgress ? (distances[liveProgress.segmentIndex] + liveProgress.fraction * (distances[liveProgress.segmentIndex + 1] - distances[liveProgress.segmentIndex])) / Math.max(1e-9, distances[distances.length - 1]) : fraction} disabled={machineActive && follow} onChange={e => { setPlaying(false); setFraction(Number(e.currentTarget.value)) }} />
-          <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={follow} onChange={e => setFollow(e.currentTarget.checked)} />Segui macchina</label>
+          <button className="btn px-3 py-1 text-xs" disabled={machineActive || !lines || !!error} onClick={() => { if (fraction >= 1) setFraction(0); setPlaying(v => !v) }}>{playing ? __uiText("components.RotaryAView.pause", "Pause") : __uiText("components.RotaryAView.play", "Play")}</button>
+          <button className="btn px-2 py-1 text-xs" disabled={machineActive} onClick={() => { setPlaying(false); setFraction(0) }}>{__uiText("components.RotaryAView.start", "Start")}</button>
+          <input className="min-w-12 flex-1" aria-label={__uiText("components.RotaryAView.scrub", "Scrub A toolpath")} type="range" min="0" max="1" step="0.00001" value={liveProgress ? (distances[liveProgress.segmentIndex] + liveProgress.fraction * (distances[liveProgress.segmentIndex + 1] - distances[liveProgress.segmentIndex])) / Math.max(1e-9, distances[distances.length - 1]) : fraction} disabled={machineActive && follow} onChange={e => { setPlaying(false); setFraction(Number(e.currentTarget.value)) }} />
+          <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={follow} onChange={e => setFollow(e.currentTarget.checked)} />{__uiText("components.RotaryAView.follow", "Follow machine")}</label>
         </div>
-        <div className="text-xs text-text-muted">Percorso utensile sul pezzo · riproduzione indicativa, senza stima tempi né asportazione materiale</div>
+        <div className="text-xs text-text-muted">{__uiText("components.RotaryAView.note", "Toolpath on the part · illustrative playback, without runtime estimates or material removal")}</div>
       </div>
     </div>
   )

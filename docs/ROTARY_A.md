@@ -1,91 +1,90 @@
-# FigUI: visualizzatore asse A — prima versione
+# Rotary A toolpath viewer
 
-Base originale: `figamore/FigUI`, commit `890e320ffae09fb4e91358d87a5ce3784efef555`.
-Ramo locale: `feature/rotary-a-viewer`.
+This feature extends FigUI's existing incremental G-code parser, compact segment
+arrays and WebGL renderer. It does not add a separate machine-control engine.
+It is developed in dannab/FigUI for a focused contribution to figamore/FigUI.
+The current integration is based on upstream commit
+`96861b1b2812517b55c70ff5977fc5cec99128e8` (`v1.5.1` plus 10 commits).
 
-Questa versione estende FigUI mantenendo il parser incrementale, gli array compatti,
-il motore WebGL e i servizi originali di comunicazione. Non introduce un nuovo
-motore di controllo macchina. L'interfaccia generale di FigUI non è stata ancora
-semplificata: questo cambiamento riguarda il visualizzatore e può essere proposto
-separatamente al progetto originale.
+## Using the viewer
 
-## Uso
+1. Open a local or controller G-code file as usual.
+2. A program containing A words automatically opens **Rotary A**. Use that button
+   to return to the original XYZ view.
+3. Select whether the rotary axis is parallel to X or Y.
+4. Set the transverse center and center Z in millimeters. With Z0 at the rotary
+   center, leave center Z at zero. Reverse A direction if the machine uses the
+   opposite angular convention.
+5. Drag to orbit, use the wheel to zoom, and Shift-drag to pan. **Fit** restores
+   the framing. Settings are saved in the browser separately for each controller.
+6. Use the slider or **Play** to inspect the path. Playback takes about 30 seconds
+   for a complete traversal; it does not represent machine feed or runtime.
 
-1. Caricare un G-code locale o un file del controller come in FigUI originale.
-2. La presenza di parole A apre automaticamente la vista **A rotativo**.
-   Lo stesso pulsante permette di tornare alla vista XYZ originale.
-3. Scegliere **Parallelo a X** o **Parallelo a Y** secondo la macchina.
-4. Con Z0 sul centro, mantenere **Centro Z = 0**. Anche il centro trasversale
-   rimane 0 se lo zero dell'asse perpendicolare coincide con il centro del rotativo.
-5. Se la convenzione angolare della macchina è opposta, attivare **Inverti verso A**.
-6. Trascinare per orbitare, usare la rotella per lo zoom e Maiusc + trascinamento
-   per spostare la vista. **Adatta** ripristina l'inquadratura.
-7. Il cursore scorre il percorso. **Riproduci** lo percorre a velocità dimostrativa:
-   un giro completo del cursore richiede circa 30 secondi, indipendentemente dal feed.
+The part is stationary. The toolpath uses the inverse table rotation to display
+wrapped paths, circles and helices. This is a path preview without material
+removal simulation or an assumed stock cylinder.
 
-Orientamento, centro e verso sono salvati nel browser per indirizzo del controller.
-Un asse lineare fermo a zero rimane fermo; il visualizzatore non modifica né limita
-i movimenti scritti nel programma.
+## Coordinates and supported motion
 
-## Cosa rappresenta
+A stays in degrees, including in G20 programs. The parser preserves full turns,
+A-only moves, G90/G91, G92 resets, G10 L2/L20, WCS offsets, G53 and simultaneous
+XYZ/A moves, including G17/G18/G19 arcs. Geometry is sampled at no more than five
+angular degrees per line. Programs exceeding one million rendered lines show an
+error instead of silently dropping turns or allocating unbounded geometry.
 
-Il pezzo è mostrato fermo. La traiettoria dell'utensile viene trasformata con la
-rotazione inversa della tavola: si vedono così eliche, circonferenze e passate
-avvolte. È una visualizzazione del percorso, senza simulazione dell'asportazione.
-Non viene inventato un cilindro pieno o un diametro grezzo non indicato nel file.
+The `docs/examples/colonnona40.nc` fixture produces six moves. Its first cutting
+pass travels from Y-4 to Y415 while A advances 160,000 degrees. `G10 L20 P0 A0`
+changes the reference without motion; the next pass adds 20,000 degrees, reaching
+180,000 physical degrees.
 
-A rimane espresso in gradi anche con G20. Sono conservati i giri completi,
-i movimenti di sola A, G90/G91, i cambi zero G92 e G10 L2/L20, gli offset WCS,
-G53 e l'interpolazione simultanea con XYZ e archi G17/G18/G19.
-La geometria è campionata con un passo angolare massimo di 5 gradi. Per percorsi
-superiori a un milione di tratti compare un messaggio, senza ridurre silenziosamente
-i giri o bloccare il browser con un'allocazione illimitata.
+## Following the controller
 
-Il programma di esempio `docs/examples/colonnona40.nc` produce 6 movimenti:
-la prima passata avanza da Y-4 a Y415 e ruota di 160.000 gradi;
-`G10 L20 P0 A0` cambia il riferimento senza muovere;
-la passata successiva aggiunge 20.000 gradi, arrivando a 180.000 gradi fisici.
+**Follow machine** uses machine XYZ/A positions in the work frame captured when
+the file was parsed. Later zero changes do not move the preview. Matching uses
+unwrapped A to distinguish repeated turns. The displayed live A value uses the
+current work coordinate.
 
-## Seguire la macchina
+If A is missing or the reported position does not match the loaded path, the
+viewer displays **Machine position not matched** and hides the tool marker.
+Cached previews preserve their original reference. Live matching still needs
+hardware validation on both X-parallel and Y-parallel installations.
 
-**Segui macchina** usa XYZ e A delle posizioni macchina, riportate nel riferimento
-salvato al caricamento del file. Gli azzeramenti successivi non fanno saltare la
-traiettoria. A viene confrontato senza modulo 360, per distinguere giri ripetuti.
-Il valore A mostrato durante la lavorazione è la coordinata di lavoro corrente.
+## Limits and contribution scope
 
-Se il report non contiene A o la posizione non corrisponde al percorso caricato,
-la vista indica **Posizione macchina non agganciata** e nasconde il marcatore.
-I programmi aperti da una macchina già in movimento devono avere il corretto
-riferimento iniziale; il ripristino dalla cache conserva quello salvato. Il
-tracciamento con report reali deve ancora essere collaudato sulle due macchine.
+- The original parser assumes initial XYZ/A positions are zero. Programs that
+  depend on an unspecified initial position need separate verification.
+- B/C axes and additional kinematic transformations are not visualized.
+- The original runtime estimator only models XYZ. Rotary programs intentionally
+  have no runtime estimate, XYZ framing, or original time-based simulation.
+- Transport, command execution, jogging, probing and file management remain the
+  original upstream implementations.
+- New strings use the upstream translation system. English and Italian are
+  provided; other catalogs currently use explicit English defaults for these
+  new messages and need translation review.
+- Production builds reference a content-addressed Config Studio bundle. Changes
+  to locale catalogs change its build ID; deploy the matching Studio assets
+  before distributing a controller installation.
 
-Il parser originale assume XYZ e A iniziali a zero: programmi che dipendono da una
-posizione iniziale non esplicitata devono essere verificati con tale limite.
-Eventuali assi B/C e trasformazioni cinematiche aggiuntive non sono visualizzati.
+## Validation
 
-La stima tempi originale considera soltanto XYZ: per programmi con A non viene
-mostrata. Anche la funzione di inquadramento automatico XYZ (Frame) e la vecchia
-simulazione a tempo sono escluse dai programmi A; la riproduzione rotativa è
-disponibile nella nuova vista. Controlli di esecuzione, file, terminale, jog e
-connessione rimangono quelli originali.
-
-## Sviluppo e fork
-
-La copia locale deriva dalla storia Git originale. Per pubblicarla nel proprio
-account, creare un fork di <https://github.com/figamore/FigUI/fork>, poi collegare
-quel repository come `origin` mantenendo l'originale come `upstream`.
-Il fork remoto non è stato creato da questo lavoro.
-
-Tenere la futura semplificazione personale in un ramo separato dal visualizzatore:
-questo permette di proporre al progetto originale soltanto il supporto A.
-La licenza originale GPLv3 e le attribuzioni sono conservate nel pacchetto.
+Use Node 24 and the revision's lockfile:
 
 ```text
 npm ci
-npm run build
 npm test
+npm run build:esp32
 ```
 
-Il test specifico è `scripts/test-gcode-rotary.ts`, incluso nel runner generale.
-Per una prova locale senza CNC usare `npm run dev -- --mode demo --host 127.0.0.1`.
-La versione demo usa il simulatore originale di FigUI e non si collega alle CNC.
+`scripts/test-gcode-rotary.ts` is discovered by the general runner. It checks the
+fixture, A-only moves, multiple turns, offsets, units, all arc planes, both axis
+orientations, live matching, cancellation and rendering limits.
+
+For a hardware-free UI check:
+
+```text
+npm run dev -- --mode demo --host 127.0.0.1
+```
+
+Compare the final `dist/index.html.gz` against upstream using the same Node/npm
+versions. Include both byte counts in any proposed pull request. Preserve GPLv3
+and the original project attribution.

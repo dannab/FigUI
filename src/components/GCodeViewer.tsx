@@ -3790,7 +3790,7 @@ export function GCodeViewer({ className, isTablet, showOverrides, fitToViewSigna
       visible: showRapids,
       toggle: () => setShowRapids(!showRapids),
     },
-    ...(!is3D ? [{
+    ...(!rotaryMode && !is3D ? [{
       label: __uiText("components.GCodeViewer.plunges.1", "Plunges"),
       title: __uiText("components.GCodeViewer.toggle_plunge_markers_circles_at_do.1", "Toggle plunge markers (circles at downward Z feed moves)"),
       Icon: Circle,
@@ -3890,9 +3890,15 @@ export function GCodeViewer({ className, isTablet, showOverrides, fitToViewSigna
               className={`${toolbarButtonClass} disabled:opacity-50 ${rotaryMode ? 'text-accent bg-accent/10' : ''}`}
               disabled={!model?.segments.pa}
               aria-pressed={rotaryMode}
-              title="Visualizza il percorso avvolto dell'asse A"
-              onClick={() => { stopSimulation(); setRotaryMode(v => !v); setOpenViewerMenu(null) }}
-            >A rotativo</button>
+              title={__uiText("components.GCodeViewer.rotary_a_hint", "Show the wrapped A-axis toolpath")}
+              onClick={() => {
+                stopSimulation()
+                setRotaryMode(v => !v)
+                setOpenViewerMenu(null)
+                needsFitRef.current = true
+                scheduleRender()
+              }}
+            >{__uiText("components.GCodeViewer.rotary_a", "Rotary A")}</button>
             {!rotaryMode && <div className="segmented-control">
               {[false, true].map(view3D => (
                 <button
@@ -4305,7 +4311,7 @@ export function GCodeViewer({ className, isTablet, showOverrides, fitToViewSigna
           </div>
         )}
 
-        {is3D ? (
+        {!rotaryMode && (is3D ? (
           <svg
             className="absolute bottom-3 left-3 select-none"
             width="108"
@@ -4404,7 +4410,7 @@ export function GCodeViewer({ className, isTablet, showOverrides, fitToViewSigna
             <text x="58" y="60" fontSize="10" fill={AXIS_X_COLOR} fontFamily="ui-monospace,monospace" fontWeight="700">X</text>
             <text x="16" y="18" fontSize="10" fill={AXIS_Y_COLOR} fontFamily="ui-monospace,monospace" fontWeight="700">Y</text>
           </svg>
-        )}
+        ))}
       </div>
       {viewerPanelMode !== 'toolpath' && <CameraPanel streamUrl={mjpegStreamUrl} onSave={saveMjpegStreamUrl} />}
       </div>
