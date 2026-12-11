@@ -1,6 +1,8 @@
+import { uiText as __uiText, formatUi } from './i18n'
 import { parseControllerSettingLine, parseGcStateLine, parseStatusReport } from './parser'
 import { useMachineStore } from '../store'
 import { sendCommand } from './http'
+import { alarmCodeFromName } from './alarmCodes'
 import type { MachineStatus } from '../types'
 
 let socket: WebSocket | null = null
@@ -187,11 +189,11 @@ export function isLineInputHeldByJob() {
 
 /** Why sendRaw() refuses a line at this moment, for the message shown to the user. */
 export function lineRefusalReason(): string {
-  if (isLineInputHeldByJob()) return 'FluidNC would run it only after the SD job ends'
-  if (responseTrafficSuspensions > 0) return 'a G-code stream from this page owns the connection'
-  if (useMachineStore.getState().controllerResetPending) return 'a controller reset is in progress'
-  if (socket?.readyState !== WebSocket.OPEN) return 'not connected to the controller'
-  return 'the controller is not accepting commands right now'
+  if (isLineInputHeldByJob()) return __uiText("lib.ws.refusal.1", "FluidNC would run it only after the SD job ends")
+  if (responseTrafficSuspensions > 0) return __uiText("lib.ws.refusal.2", "a G-code stream from this page owns the connection")
+  if (useMachineStore.getState().controllerResetPending) return __uiText("lib.ws.refusal.3", "a controller reset is in progress")
+  if (socket?.readyState !== WebSocket.OPEN) return __uiText("lib.ws.refusal.4", "not connected to the controller")
+  return __uiText("lib.ws.refusal.5", "the controller is not accepting commands right now")
 }
 
 function beginSoftResetCooldown() {
@@ -402,7 +404,7 @@ export function connect(host: string): Promise<void> {
     try {
       ws = new WebSocket(url.toString(), 'arduino')
     } catch (e) {
-      reject(e instanceof Error ? e : new Error('WebSocket constructor failed'))
+      reject(e instanceof Error ? e : new Error(__uiText("lib.ws.system_coverage.1", "WebSocket constructor failed")))
       return
     }
     ws.binaryType = 'arraybuffer'
@@ -416,13 +418,13 @@ export function connect(host: string): Promise<void> {
       if (socket === ws) {
         try { ws.close() } catch { /* noop */ }
       }
-      reject(new Error('WebSocket connection timed out'))
+      reject(new Error(__uiText("lib.ws.system_coverage.2", "WebSocket connection timed out")))
     }, OPEN_TIMEOUT_MS)
     cancelPendingConnect = () => {
       if (settled) return
       settled = true
       clearTimeout(openTimeout)
-      reject(new Error('WebSocket closed before opening'))
+      reject(new Error(__uiText("lib.ws.system_coverage.3", "WebSocket closed before opening")))
     }
 
     ws.onopen = () => {
@@ -449,17 +451,17 @@ export function connect(host: string): Promise<void> {
       if (myGen !== generation) return
       const silentForMs = Math.max(0, Date.now() - connectionHealth.lastResponseTime)
       const closeDetail = event.code === 1006
-        ? 'abnormal close without a controller close frame'
-        : event.wasClean ? 'clean close' : 'unclean close'
-      const transportDetail = `last controller traffic ${silentForMs} ms earlier; browser queue ${ws.bufferedAmount} bytes`
+        ? __uiText("lib.ws.system_coverage.4", "abnormal close without a controller close frame")
+        : event.wasClean ? __uiText("lib.ws.system_coverage.5", "clean close") : __uiText("lib.ws.system_coverage.6", "unclean close")
+      const transportDetail = formatUi(__uiText("lib.ws.template_coverage.1", "last controller traffic {v0} ms earlier; browser queue {v1} bytes"), { v0: silentForMs, v1: ws.bufferedAmount })
       lastDisconnectReason = event.reason
-        ? `WebSocket closed (${event.code}: ${event.reason}; ${closeDetail}; ${transportDetail})`
-        : `WebSocket closed (${event.code}: ${closeDetail}; ${transportDetail})`
+        ? formatUi(__uiText("lib.ws.closed_reason.1", "WebSocket closed ({code}: {reason}; {detail}; {transport})"), { code: event.code, reason: event.reason, detail: closeDetail, transport: transportDetail })
+        : formatUi(__uiText("lib.ws.closed_no_reason.1", "WebSocket closed ({code}: {detail}; {transport})"), { code: event.code, detail: closeDetail, transport: transportDetail })
       handleDisconnect()
       if (!settled) {
         settled = true
         clearTimeout(openTimeout)
-        reject(new Error('WebSocket closed before opening'))
+        reject(new Error(__uiText("lib.ws.system_coverage.7", "WebSocket closed before opening")))
       }
     }
 
@@ -470,7 +472,7 @@ export function connect(host: string): Promise<void> {
         settled = true
         clearTimeout(openTimeout)
         try { ws.close() } catch { /* noop */ }
-        reject(new Error(`WebSocket error connecting to ${url.toString()}`))
+        reject(new Error(formatUi(__uiText("lib.ws.template_coverage.2", "WebSocket error connecting to {v0}"), { v0: url.toString() })))
       }
     }
 
@@ -624,7 +626,7 @@ function startLivenessWatchdog() {
       // Bump generation first so the impending onclose is ignored as stale,
       // then run the cleanup ourselves.
       generation++
-      lastDisconnectReason = `No controller traffic for ${Math.round(LIVENESS_TIMEOUT_MS / 1000)} seconds`
+      lastDisconnectReason = formatUi(__uiText("lib.ws.template_coverage.3", "No controller traffic for {v0} seconds"), { v0: Math.round(LIVENESS_TIMEOUT_MS / 1000) })
       try { ws.close() } catch { /* noop */ }
       socket = null
       handleDisconnect()
@@ -701,15 +703,22 @@ function flushStatusReport() {
 function applyStatusReport(report: Partial<MachineStatus>) {
   pendingStatusReport = pendingStatusReport ? { ...pendingStatusReport, ...report } : report
   const sinceLastApply = Date.now() - lastStatusAppliedAt
-  const current = useMachineStore.getState().status
+  const { status: current, parkPendingUntil } = useMachineStore.getState()
+  // Apply the controller state before releasing the lock. A delayed or
+  // ignored request can be retried after a fresh report beyond the deadline.
+  const parkSettled = parkPendingUntil !== null
+    && (report.state === 'Door' || report.state === 'Alarm' || Date.now() >= parkPendingUntil)
   if (
-    responseTrafficSuspensions > 0
+    parkSettled
+    || responseTrafficSuspensions > 0
     || report.state !== current.state
     || report.holdComplete !== current.holdComplete
+    || report.doorPhase !== current.doorPhase
     || report.pinState !== current.pinState
     || sinceLastApply >= STATUS_APPLY_INTERVAL_MS
   ) {
     flushStatusReport()
+    if (parkSettled) useMachineStore.setState({ parkPendingUntil: null })
   } else if (!statusApplyTimer) {
     statusApplyTimer = setTimeout(flushStatusReport, STATUS_APPLY_INTERVAL_MS - sinceLastApply)
   }
@@ -842,9 +851,12 @@ function handleLine(line: string) {
 
   const msgAlarmMatch = line.match(/\[MSG:INFO:\s*ALARM:\s*(.+?)\]/)
   if (msgAlarmMatch) {
+    const alarmName = msgAlarmMatch[1].trim()
     useMachineStore.getState().updateStatus({
       state: 'Alarm',
-      alarmName: msgAlarmMatch[1].trim(),
+      alarmName,
+      // An unknown name clears the previous code; ALARM:<code> follows.
+      alarmCode: alarmCodeFromName(alarmName),
     })
     if (isSilentLine) return
     lineHandlers.forEach(fn => fn(line))
@@ -970,15 +982,17 @@ export function resumeBackgroundTraffic() {
   startLivenessWatchdog()
 }
 
-/**
- * Pause only background commands that generate `ok` responses. Realtime
- * status polling remains active, which lets an acknowledged G-code stream
- * track Run/Hold/Idle without mistaking query acknowledgements for job lines.
- */
-export function suspendResponseTraffic() {
+export function isResponseTrafficSuspended() {
+  return responseTrafficSuspensions > 0
+}
+
+/** Reserve command acknowledgements while keeping realtime status polling active. */
+export function trySuspendResponseTraffic() {
+  if (isResponseTrafficSuspended() || isLineInputHeldByJob() || !isSocketOpen()) return false
   responseTrafficSuspensions++
   stopGcStatePoll()
-  if (socket?.readyState === WebSocket.OPEN) startStatusPoll()
+  startStatusPoll()
+  return true
 }
 
 /**
@@ -1058,7 +1072,7 @@ export async function sendStartupQueries(canContinue: () => boolean = () => true
 export function sendRealtime(byte: number) {
   // Unlike other realtime inputs, Ctrl-X changes local safety state. Do not
   // queue it or show a reset cooldown unless it can actually be sent.
-  if (byte === 0x18 && socket?.readyState !== WebSocket.OPEN) return false
+  if ((byte === 0x18 && socket?.readyState !== WebSocket.OPEN) || isCycleStartBlocked(byte)) return false
   const queued = queueCommand({
     command: byte.toString(),
     isRealtime: true,
@@ -1070,7 +1084,7 @@ export function sendRealtime(byte: number) {
 
 /** Best-effort immediate realtime byte, for stream ordering and page lifecycle safety. */
 export function sendRealtimeNow(byte: number) {
-  if (socket?.readyState !== WebSocket.OPEN) return false
+  if (socket?.readyState !== WebSocket.OPEN || isCycleStartBlocked(byte)) return false
   try {
     socket.send(Uint8Array.of(byte))
     if (byte === 0x18) {
@@ -1081,6 +1095,26 @@ export function sendRealtimeNow(byte: number) {
   } catch {
     return false
   }
+}
+
+function isCycleStartBlocked(byte: number) {
+  return byte === 0x7e && useMachineStore.getState().parkPendingUntil !== null
+}
+
+export function canRequestPark(machine: ReturnType<typeof useMachineStore.getState>) {
+  return machine.connected && !machine.controllerResetPending && machine.parkPendingUntil === null
+    && (machine.status.state === 'Run' || machine.status.state === 'Hold')
+}
+
+export function requestPark() {
+  if (!canRequestPark(useMachineStore.getState()) || !sendRealtimeNow(0x84)) return false
+  // A cycle start queued before Park would otherwise be written after it.
+  for (let i = commandQueue.length - 1; i >= 0; i--) {
+    const command = commandQueue[i]
+    if (command.isRealtime && Number(command.command) === 0x7e) commandQueue.splice(i, 1)
+  }
+  useMachineStore.setState({ parkPendingUntil: Date.now() + 3 * STATUS_POLL_INTERVAL_MS })
+  return true
 }
 
 export function sendPriorityCancel(): Promise<boolean> {

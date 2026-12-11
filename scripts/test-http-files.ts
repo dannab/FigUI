@@ -232,6 +232,12 @@ const chunked = (stallAfterFirst: boolean) => (_url: URL, init?: RequestInit) =>
 }))
 reply = chunked(true)
 await withFastTimers(() => assert.rejects(http.fetchFileContent('/sd/a.nc'), /HTTP timeout/))
+reply = (url, init) => {
+  assert.equal(url.pathname, '/sd/robot%20program.nc')
+  assert.equal(init?.cache, 'no-store')
+  return chunked(false)(url, init)
+}
+assert.equal(await http.fetchFileContent('/robot program.nc', 'sd', 'no-store'), 'G0 X1 ; ölçü\n')
 reply = chunked(false)
 // A character split between two chunks survives.
 assert.equal(await withFastTimers(() => http.fetchFileContent('/sd/a.nc')), 'G0 X1 ; ölçü\n')

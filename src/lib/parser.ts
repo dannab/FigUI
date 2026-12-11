@@ -1,5 +1,7 @@
+import { uiText as __uiText, formatUi } from './i18n'
 import type { ControllerSettings, FluidNCSetting, GCodeModes, MachineStatus, MachineState, Position } from '../types'
 import { MM_PER_INCH } from './units'
+import { parseDoorPhase } from './door'
 
 export interface ParseStatusOptions {
   reportInches?: boolean
@@ -14,6 +16,7 @@ export function parseStatusReport(raw: string, options: ParseStatusOptions = {})
   status.state = stateParts[0] as MachineState
   status.holdComplete = stateParts[0] === 'Hold' && stateParts[1] === '0'
     ? true : stateParts[0] === 'Hold' && stateParts[1] === '1' ? false : undefined
+  status.doorPhase = stateParts[0] === 'Door' ? parseDoorPhase(stateParts[1]) : undefined
   if (stateParts[0] === 'Alarm' && stateParts[1]) {
     status.alarmCode = parseInt(stateParts[1], 10)
   } else if (stateParts[0] !== 'Alarm') {
@@ -113,7 +116,7 @@ export function parseESP800(raw: string): Record<string, string> {
 
 export function parseESP400Settings(raw: string): FluidNCSetting[] {
   if (!raw?.trim()) {
-    throw new Error('Device returned an empty response for [ESP400].')
+    throw new Error(__uiText("lib.parser.system_coverage.1", "Device returned an empty response for [ESP400]."))
   }
 
   let json: unknown
@@ -121,7 +124,7 @@ export function parseESP400Settings(raw: string): FluidNCSetting[] {
     json = JSON.parse(raw)
   } catch {
     const preview = raw.slice(0, 200) + (raw.length > 200 ? '...' : '')
-    throw new Error(`Could not parse settings response.\n\nReceived:\n${preview}`)
+    throw new Error(formatUi(__uiText("lib.parser.template_coverage.1", "Could not parse settings response.\n\nReceived:\n{v0}"), { v0: preview }))
   }
 
   const j = json as Record<string, unknown>
@@ -214,6 +217,9 @@ const CONTROLLER_SETTING_MAP: Record<string, keyof ControllerSettings> = {
   '120': 'accelX',
   '121': 'accelY',
   '122': 'accelZ',
+  '123': 'accelA',
+  '124': 'accelB',
+  '125': 'accelC',
   '130': 'maxTravelX',
   '131': 'maxTravelY',
   '132': 'maxTravelZ',

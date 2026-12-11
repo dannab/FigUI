@@ -1,22 +1,30 @@
+import { uiText as __uiText, formatUi, uiPlural as __uiPlural } from '../lib/i18n'
 import { create } from 'zustand'
 import { useMachineStore } from '../store'
 import { useGCodeStore } from './gcode'
+import { becameDoorReady, isDoorBlocked } from '../lib/door'
 import {
   getLastDisconnectReason,
   isResponseTrafficQuiescent,
+  isResponseTrafficSuspended,
   isSocketOpen,
   isStreamTransportWritable,
   onLine,
   onSessionTaken,
   onSoftReset,
+  requestPark,
   resumeResponseTraffic,
   sendExclusiveResponseCommand,
   sendRealtimeNow,
   sendStreamRaw,
-  suspendResponseTraffic,
+  trySuspendResponseTraffic,
 } from '../lib/ws'
 
 export type SenderPhase = 'idle' | 'streaming' | 'paused' | 'draining' | 'completed' | 'aborted' | 'error'
+
+export function isActiveStreamPhase(phase: SenderPhase) {
+  return phase === 'streaming' || phase === 'paused' || phase === 'draining'
+}
 
 type StreamBarrier = 'pause' | 'tool-change' | 'end' | null
 
@@ -41,14 +49,21 @@ interface SenderState {
   totalBlocks: number
   notice: string | null
   error: string | null
-  start: (text: string, fileName: string, options?: { showRuntimeEstimate?: boolean }) => boolean
+  start: (text: string, fileName: string, options?: {
+    showRuntimeEstimate?: boolean
+    pluginStartCheck?: () => boolean
+  }) => boolean
   pause: () => void
-  resume: () => void
+  park: () => void
+  resume: () => boolean
   abort: () => void
   dismiss: () => void
 }
 
-const STREAM_WINDOW_BYTES = 127
+// FluidNC's WebSocket channel advertises 256 receive bytes (WSChannel.h).
+// Leave one byte spare. The old serial-sized window serialized six-axis lines
+// behind individual network round trips, starving short robot motion blocks.
+const STREAM_WINDOW_BYTES = 255
 //Bound response count as well as byte count so a burst of tiny commands cannot fill it with `ok`s.
 const STREAM_WINDOW_BLOCKS = 8
 const MAX_COMMAND_BYTES = 240
@@ -74,7 +89,7 @@ let resumeTimer: ReturnType<typeof setTimeout> | null = null
 let progressTimer: ReturnType<typeof setTimeout> | null = null
 let pumpTimer: ReturnType<typeof setTimeout> | null = null
 let acknowledgmentTimer: ReturnType<typeof setTimeout> | null = null
-let resumePending = false
+let resumeAttempt: 'requested' | 'confirmed' | null = null
 let responseChannelReady = false
 let pendingIdleSince = 0
 let acknowledgedBlocks = 0
@@ -87,6 +102,7 @@ let previousReportInterval: number | null = null
 let autoReportChanged = false
 let finishing = false
 let resettingAfterError = false
+let pluginStartCheck: (() => boolean) | undefined
 let wakeLock: { release: () => Promise<void> } | null = null
 let wakeLockPending = false
 
@@ -176,16 +192,21 @@ export function buildStreamBlocks(text: string): {
   return { blocks: streamBlocks, totalSourceLines: Math.max(1, lines.length), ignoredAfterEnd }
 }
 
+function clearResumeAttempt() {
+  if (resumeTimer) clearTimeout(resumeTimer)
+  resumeTimer = null
+  resumeAttempt = null
+}
+
 function clearTimers() {
   if (completionTimer) clearTimeout(completionTimer)
   if (settleTimer) clearTimeout(settleTimer)
-  if (resumeTimer) clearTimeout(resumeTimer)
+  clearResumeAttempt()
   if (progressTimer) clearTimeout(progressTimer)
   if (pumpTimer) clearTimeout(pumpTimer)
   if (acknowledgmentTimer) clearTimeout(acknowledgmentTimer)
   completionTimer = null
   settleTimer = null
-  resumeTimer = null
   progressTimer = null
   pumpTimer = null
   acknowledgmentTimer = null
@@ -217,7 +238,7 @@ function recordAcknowledgment(block: StreamBlock, publishImmediately = false) {
  */
 function jobKeepsScreenOn() {
   return !!useGCodeStore.getState().trackedJob
-    || ['streaming', 'paused', 'draining'].includes(useGCodeSenderStore.getState().phase)
+    || isActiveStreamPhase(useGCodeSenderStore.getState().phase)
 }
 
 async function acquireWakeLock() {
@@ -251,7 +272,12 @@ function releaseExclusiveTraffic() {
 
 function disconnectedMessage(action = 'streaming') {
   const reason = getLastDisconnectReason()
-  return `Controller disconnected while ${action}${reason ? `: ${reason}` : ''}.`
+  const text = action === 'preparing the stream'
+    ? __uiText("store.gcodeSender.disconnected.preparing.1", "Controller disconnected while preparing the stream{reason}.")
+    : action === 'resuming the stream'
+      ? __uiText("store.gcodeSender.disconnected.resuming.1", "Controller disconnected while resuming the stream{reason}.")
+      : __uiText("store.gcodeSender.disconnected.streaming.1", "Controller disconnected while streaming{reason}.")
+  return formatUi(text, { reason: reason ? `: ${reason}` : '' })
 }
 
 interface FinishRequest {
@@ -262,6 +288,7 @@ interface FinishRequest {
 }
 
 function finalizeFinish(request: FinishRequest) {
+  pluginStartCheck = undefined
   previousReportInterval = null
   autoReportChanged = false
   releaseExclusiveTraffic()
@@ -272,7 +299,7 @@ function finalizeFinish(request: FinishRequest) {
 function finish(phase: 'completed' | 'aborted' | 'error', error: string | null = null) {
   if (finishing) return
   finishing = true
-  const trackedLine = phase === 'error' ? useGCodeStore.getState().activeSourceLine : null
+  const trackedLine = phase === 'error' && !pluginStartCheck ? useGCodeStore.getState().activeSourceLine : null
   const failureLine = phase === 'error' ? trackedLine ?? lastAcknowledgedLine : null
   const request: FinishRequest = {
     phase,
@@ -286,7 +313,6 @@ function finish(phase: 'completed' | 'aborted' | 'error', error: string | null =
   clearTimers()
   pendingBlocks = []
   inFlightBytes = 0
-  resumePending = false
   responseChannelReady = false
   pendingIdleSince = 0
 
@@ -348,7 +374,7 @@ function scheduleAcknowledgmentCheck() {
   acknowledgmentTimer = setTimeout(() => {
     acknowledgmentTimer = null
     const sender = useGCodeSenderStore.getState()
-    if (!ownsExclusiveTraffic || !['streaming', 'paused', 'draining'].includes(sender.phase)) return
+    if (!ownsExclusiveTraffic || !isActiveStreamPhase(sender.phase)) return
     if (!isSocketOpen()) {
       finish('error', disconnectedMessage())
       return
@@ -364,7 +390,7 @@ function scheduleAcknowledgmentCheck() {
       pendingIdleSince = Date.now()
     } else if (Date.now() - pendingIdleSince >= LOST_ACK_IDLE_GRACE_MS) {
       const oldest = pendingBlocks[0]
-      finish('error', `File line ${oldest.block.sourceLine}: controller stopped acknowledging the stream while the WebSocket remained open.`)
+      finish('error', formatUi(__uiText("store.gcodeSender.coverage.1", "File line {v0}: controller stopped acknowledging the stream while the WebSocket remained open."), { v0: oldest.block.sourceLine }))
       return
     }
     scheduleAcknowledgmentCheck()
@@ -376,7 +402,7 @@ async function configureStreamAutoReporting() {
   if (!ownsExclusiveTraffic || finishing || useGCodeSenderStore.getState().phase !== 'streaming') return
 
   if (query.outcome !== 'ok' && query.outcome !== 'error') {
-    finish('error', 'Could not establish exclusive controller reporting for the G-code stream.')
+    finish('error', __uiText("store.gcodeSender.coverage.2", "Could not establish exclusive controller reporting for the G-code stream."))
     return
   }
 
@@ -396,12 +422,16 @@ async function configureStreamAutoReporting() {
       if (disabled.outcome === 'error') {
         autoReportChanged = false
       } else if (disabled.outcome !== 'ok') {
-        finish('error', 'Controller stopped responding while automatic status reports were being suspended.')
+        finish('error', __uiText("store.gcodeSender.coverage.3", "Controller stopped responding while automatic status reports were being suspended."))
         return
       }
     }
   }
 
+  if (pluginStartCheck && !pluginStartCheck()) {
+    finish('error', 'The machine moved or became unavailable while preparing the stream. Plan again from its current position.')
+    return
+  }
   responseChannelReady = true
   pump()
 }
@@ -417,7 +447,7 @@ function waitForExclusiveResponseChannel(startedAt: number) {
     return
   }
   if (Date.now() - startedAt >= STREAM_PREPARE_TIMEOUT_MS) {
-    finish('error', 'Could not start the stream because an earlier controller command did not finish.')
+    finish('error', __uiText("store.gcodeSender.coverage.4", "Could not start the stream because an earlier controller command did not finish."))
     return
   }
   settleTimer = setTimeout(() => {
@@ -426,10 +456,25 @@ function waitForExclusiveResponseChannel(startedAt: number) {
   }, 25)
 }
 
+function confirmResume() {
+  clearResumeAttempt()
+  if (pendingBlocks[0]?.block.barrier === 'pause') {
+    // FluidNC can leave the pause before acknowledging M0. Keep the barrier
+    // in place until its acknowledgement arrives.
+    resumeAttempt = 'confirmed'
+    return
+  }
+  if (nextBlock >= blocks.length && pendingBlocks.length === 0) enterDraining(endWasSynchronized)
+  else {
+    useGCodeSenderStore.setState({ phase: 'streaming' })
+    pump()
+  }
+}
+
 function pump() {
   const state = useGCodeSenderStore.getState()
   if (state.phase !== 'streaming') return
-  if (!responseChannelReady) return
+  if (!responseChannelReady || useMachineStore.getState().parkPendingUntil !== null) return
   if (!isSocketOpen()) {
     finish('error', disconnectedMessage())
     return
@@ -480,12 +525,12 @@ export const useGCodeSenderStore = create<SenderState>((set, get) => ({
 
   start: (text, fileName, options) => {
     const machine = useMachineStore.getState()
-    if (!isSocketOpen() || !machine.connected || machine.status.state !== 'Idle') return false
-    if (['streaming', 'paused', 'draining'].includes(get().phase)) return false
+    if (!isSocketOpen() || !machine.connected || machine.status.state !== 'Idle' || isResponseTrafficSuspended()) return false
+    if (isActiveStreamPhase(get().phase)) return false
 
     const built = buildStreamBlocks(text)
     if (built.blocks.length === 0) {
-      set({ phase: 'error', fileName, notice: null, error: 'This file contains no executable G-code.' })
+      set({ phase: 'error', fileName, notice: null, error: __uiText("store.gcodeSender.coverage.5", "This file contains no executable G-code.") })
       return false
     }
     const oversized = built.blocks.find(block => block.wireBytes - 1 > MAX_COMMAND_BYTES)
@@ -494,16 +539,17 @@ export const useGCodeSenderStore = create<SenderState>((set, get) => ({
         phase: 'error',
         fileName,
         notice: null,
-        error: `File line ${oversized.sourceLine} exceeds the supported ${MAX_COMMAND_BYTES}-byte controller line length.`,
+        error: formatUi(__uiText("store.gcodeSender.oversized.1", "File line {line} exceeds the supported {bytes}-byte controller line length."), { line: oversized.sourceLine, bytes: MAX_COMMAND_BYTES }),
       })
       return false
     }
+
+    if (!trySuspendResponseTraffic()) return false
 
     blocks = built.blocks
     pendingBlocks = []
     nextBlock = 0
     inFlightBytes = 0
-    resumePending = false
     responseChannelReady = false
     pendingIdleSince = 0
     acknowledgedBlocks = 0
@@ -515,13 +561,13 @@ export const useGCodeSenderStore = create<SenderState>((set, get) => ({
     previousReportInterval = null
     autoReportChanged = false
     finishing = false
+    pluginStartCheck = options?.pluginStartCheck
     clearTimers()
-    suspendResponseTraffic()
     ownsExclusiveTraffic = true
     set({
       phase: 'streaming',
       fileName,
-      showRuntimeEstimate: options?.showRuntimeEstimate !== false,
+      showRuntimeEstimate: !pluginStartCheck && options?.showRuntimeEstimate !== false,
       jobId: get().jobId + 1,
       acceptedLine: null,
       failureLine: null,
@@ -530,7 +576,7 @@ export const useGCodeSenderStore = create<SenderState>((set, get) => ({
       completedBlocks: 0,
       totalBlocks: built.blocks.length,
       notice: built.ignoredAfterEnd > 0
-        ? `${built.ignoredAfterEnd} executable line${built.ignoredAfterEnd === 1 ? '' : 's'} after M2/M30 will not be sent.`
+        ? __uiPlural("store.gcodeSender.ignored", built.ignoredAfterEnd, { one: "{count} executable line after M2/M30 will not be sent.", other: "{count} executable lines after M2/M30 will not be sent." })
         : null,
       error: null,
     })
@@ -550,43 +596,44 @@ export const useGCodeSenderStore = create<SenderState>((set, get) => ({
     // so entering Paused here would strand the preparation handshake.
     if (get().phase === 'streaming' && !responseChannelReady) return
     sendRealtimeNow(0x21)
-    resumePending = false
     set({ phase: 'paused' })
   },
 
+  park: () => {
+    if (!responseChannelReady || !isActiveStreamPhase(get().phase) || resumeAttempt) return
+    requestPark()
+  },
+
   resume: () => {
-    if (get().phase !== 'paused') return
-    if (useMachineStore.getState().status.state === 'Door') return
+    if (get().phase !== 'paused' || resumeAttempt) return false
+    const { status, parkPendingUntil } = useMachineStore.getState()
+    if (parkPendingUntil !== null || status.holdComplete === false || isDoorBlocked(status)) return false
     if (!sendRealtimeNow(0x7e)) {
       finish('error', disconnectedMessage('resuming the stream'))
-      return
+      return false
     }
-    resumePending = true
-    // Wait for Run so post-M0 blocks cannot overtake cycle start. The fallback
-    // covers an already-idle pause where FluidNC does not emit a Run report.
-    resumeTimer = setTimeout(() => {
-      if (!resumePending || useGCodeSenderStore.getState().phase !== 'paused') return
-      const machineState = useMachineStore.getState().status.state
-      if (machineState === 'Hold' || machineState === 'Door') {
-        resumePending = false
-        return
-      }
-      resumePending = false
-      const phase = nextBlock >= blocks.length && pendingBlocks.length === 0 ? 'draining' : 'streaming'
-      set({ phase })
-      if (phase === 'streaming') pump()
-      else { drainStartedAt = Date.now(); scheduleDrainCheck() }
-    }, 500)
+    resumeAttempt = 'requested'
+    // Door restoration completes via a status transition. The timeout covers
+    // ordinary holds where an empty planner may settle at Idle without Run.
+    if (status.state !== 'Door') {
+      resumeTimer = setTimeout(() => {
+        resumeTimer = null
+        const state = useMachineStore.getState().status.state
+        if (state === 'Idle') confirmResume()
+        else if (state !== 'Door') clearResumeAttempt()
+      }, 500)
+    }
+    return true
   },
 
   abort: () => {
-    if (!['streaming', 'paused', 'draining'].includes(get().phase)) return
+    if (!isActiveStreamPhase(get().phase)) return
     sendRealtimeNow(0x18)
     finish('aborted')
   },
 
   dismiss: () => {
-    if (['streaming', 'paused', 'draining'].includes(get().phase)) return
+    if (isActiveStreamPhase(get().phase)) return
     set({ phase: 'idle', fileName: null, acceptedLine: null, failureLine: null, failureLineSource: null, notice: null, error: null })
   },
 }))
@@ -601,8 +648,8 @@ onLine(line => {
     recordAcknowledgment(acknowledged, acknowledged.barrier !== null || nextBlock >= blocks.length)
 
     if (acknowledged.barrier === 'pause') {
-      resumePending = false
-      useGCodeSenderStore.setState({ phase: 'paused' })
+      if (resumeAttempt === 'confirmed') confirmResume()
+      else useGCodeSenderStore.setState({ phase: 'paused' })
       return
     }
     if (acknowledged.barrier === 'end') {
@@ -624,7 +671,7 @@ onLine(line => {
     resettingAfterError = true
     sendRealtimeNow(0x18)
     resettingAfterError = false
-    finish('error', `${sourceLine ? `File line ${sourceLine}: ` : ''}${line}`)
+    finish('error', `${sourceLine ? formatUi(__uiText("store.gcodeSender.file_line_prefix.1", "File line {line}: "), { line: sourceLine }) : ''}${line}`)
   }
 })
 
@@ -635,51 +682,49 @@ onSoftReset(() => {
 onSessionTaken(() => {
   if (!ownsExclusiveTraffic) return
   sendRealtimeNow(0x21)
-  finish('error', 'Another FigUI page took control. The local stream was feed-held for safety.')
+  finish('error', __uiText("store.gcodeSender.coverage.6", "Another FigUI page took control. The local stream was feed-held for safety."))
 })
 
 useMachineStore.subscribe((state, previous) => {
   const sender = useGCodeSenderStore.getState()
-  if (!['streaming', 'paused', 'draining'].includes(sender.phase)) return
+  if (!isActiveStreamPhase(sender.phase)) return
   if (previous.connected && !state.connected) {
     finish('error', disconnectedMessage())
     return
   }
-  if (state.status.state === 'Alarm') {
-    finish('error', `Controller alarm${state.status.alarmCode ? ` ${state.status.alarmCode}` : ''}.`)
+  const { status } = state
+  if (status.state === 'Alarm') {
+    finish('error', formatUi(__uiText("store.gcodeSender.controller_alarm.1", "Controller alarm{code}."), { code: status.alarmCode ? ` ${status.alarmCode}` : '' }))
     return
   }
-  if (state.status.state !== 'Idle') sawBusyState = true
-  if (
-    responseChannelReady
-    && (state.status.state === 'Hold' || state.status.state === 'Door')
-    && sender.phase !== 'paused'
-    && !resumePending
-  ) {
+  if (status.state !== 'Idle') sawBusyState = true
+  if (responseChannelReady && (status.state === 'Hold' || status.state === 'Door') && sender.phase !== 'paused') {
     useGCodeSenderStore.setState({ phase: 'paused' })
-  } else if (state.status.state === 'Run') {
-    resumePending = false
-    if (resumeTimer) clearTimeout(resumeTimer)
-    resumeTimer = null
-    if (sender.phase === 'paused') {
-      const phase = nextBlock >= blocks.length && pendingBlocks.length === 0 ? 'draining' : 'streaming'
-      useGCodeSenderStore.setState({ phase })
-      if (phase === 'streaming') pump()
-      else { drainStartedAt = Date.now(); scheduleDrainCheck() }
+  } else if (sender.phase === 'paused') {
+    if ((status.state === 'Run' && previous.status.state !== 'Run')
+      || (resumeAttempt === 'requested' && previous.status.state === 'Door' && status.state === 'Idle')) {
+      confirmResume()
+    } else if ((resumeAttempt === 'confirmed' && status.state !== 'Run' && status.state !== 'Idle')
+      || (status.state === 'Hold' && previous.status.state !== 'Hold')
+      || (status.state === 'Door' && (status.doorPhase === 'open' || status.doorPhase === 'parking'
+        || becameDoorReady(status, previous.status)))) {
+      clearResumeAttempt()
     }
+  } else if (!state.controllerResetPending && previous.parkPendingUntil !== null && state.parkPendingUntil === null) {
+    pump()
   }
 })
 
 window.addEventListener('beforeunload', event => {
   const phase = useGCodeSenderStore.getState().phase
-  if (!['streaming', 'paused', 'draining'].includes(phase)) return
+  if (!isActiveStreamPhase(phase)) return
   event.preventDefault()
   event.returnValue = ''
 })
 
 window.addEventListener('pagehide', () => {
   const phase = useGCodeSenderStore.getState().phase
-  if (['streaming', 'paused', 'draining'].includes(phase)) sendRealtimeNow(0x21)
+  if (isActiveStreamPhase(phase)) sendRealtimeNow(0x21)
 })
 
 function syncWakeLock() {

@@ -25,6 +25,7 @@ const { useGCodeSenderStore } = await import('../src/store/gcodeSender')
 const { parseGCode } = await import('../src/lib/gcode')
 const { buildJobTimingEstimate, useJobRuntimeEstimate } = await import('../src/lib/jobRuntime')
 const { Header } = await import('../src/components/Header')
+const { JobControl } = await import('../src/components/JobControl')
 const { setBase } = await import('../src/lib/http')
 const { FileManager } = await import('../src/components/FileManager')
 const { PluginLauncher } = await import('../src/components/PluginLauncher')
@@ -116,6 +117,22 @@ async function waitFor(predicate: () => boolean) {
 
 const originalFetch = globalThis.fetch
 try {
+  const jobControl = panel(JobControl, () => false)
+  ready(true)
+  useGCodeStore.getState().startTrackedJob('controller')
+  assert(!nodes(jobControl.render()).some(node => node?.type === 'button' && text(node) === 'Park'),
+    'Job Control must hide Park while an SD job is starting from Idle')
+  useGCodeStore.getState().cancelTrackedJob('controller')
+  useMachineStore.getState().setControllerResetPending(true)
+  assert(!nodes(jobControl.render()).some(node => node?.type === 'button' && text(node) === 'Park'),
+    'Job Control must hide Park during an idle reset cooldown')
+  ready(false)
+  const parkButton = () => find(jobControl.render(), node => node.type === 'button' && text(node) === 'Park')
+  assert.equal(parkButton().props.disabled, true, 'Park must be disabled during reset even if Run is stale')
+  useMachineStore.getState().setControllerResetPending(false)
+  assert.equal(parkButton().props.disabled, false)
+  jobControl.unmount()
+
   // Navigation during motion must hide the old rows and fetch the requested
   // directory after motion. A refresh of that same cached path must also run.
   const paths: string[] = []
@@ -329,6 +346,23 @@ try {
     useGCodeSenderStore.setState({ phase: 'idle' })
     useMachineStore.setState({ status: { ...useMachineStore.getState().status, state: 'Idle' } })
     header.render()
+
+    // A reopened page sees FluidNC's status first, then loads the SD preview
+    // from its cache. The desktop header must keep showing the controller's progress.
+    useGCodeStore.setState({ model: null, loadedPath: null, fileName: null })
+    useMachineStore.getState().updateStatus({ state: 'Run', sdFilename: '/sd/reopened.nc', sdPercent: 72.45 })
+    const expectProgress = (percent: string) => {
+      const tree = header.render()
+      assert.equal(text(find(tree, node => node.props.title === 'File progress reported by FluidNC')), percent)
+      find(tree, node => node.props.style?.width === percent)
+    }
+    expectProgress('72.45%')
+    useGCodeStore.setState({ model, loadedPath: '/sd/reopened.nc', fileName: 'reopened.nc', restoredFromCache: true })
+    expectProgress('72.45%')
+    useMachineStore.getState().updateStatus({ sdPercent: 73.12 })
+    expectProgress('73.12%')
+    ready(true)
+    header.render()
     header.unmount()
   } finally {
     Date.now = originalNow
@@ -417,6 +451,9 @@ try {
     assert(layerStrokes > 0)
     assert(rings > 0, 'vertical plunges initially have rings')
 
+    const viewOptions = () => find(viewerTree, node => node.props['aria-label'] === 'View options')
+    viewOptions().props.onClick()
+    viewerTree = viewer.render()
     const plungeToggle = () => find(viewerTree, node => node.props.title?.startsWith('Toggle plunge markers'))
     plungeToggle().props.onClick()
     viewerTree = viewer.render()
@@ -432,6 +469,7 @@ try {
     assert(rings > 0, 'plunge rings can be shown again')
 
     find(viewerTree, node => node.props.title === 'Toggle tool position marker').props.onClick()
+    viewOptions().props.onClick()
     viewerTree = viewer.render()
     find(viewerTree, node => node.type === 'button' && text(node).trim() === 'Simulate').props.onClick()
     viewerTree = viewer.render()
@@ -454,6 +492,8 @@ try {
     completedDots = 0
     frame()
     assert(completedDots > 0, 'simulation fills completed plunge markers')
+    viewOptions().props.onClick()
+    viewerTree = viewer.render()
     plungeToggle().props.onClick()
     viewerTree = viewer.render()
     rings = 0
@@ -465,23 +505,22 @@ try {
     frames.clear()
     timeouts.clear()
 
-    // A config macro must never leave a file-loading notice after it ends.
-    // Mounted files with the same name still retain the normal Load action.
+    // Running another file or a config macro must not create a viewer notice.
     for (const program of ['after_homing', 'after_reset', 'after_unlock', 'Macro0', '/sd/after_homing']) {
       useMachineStore.setState({ status: { ...useMachineStore.getState().status, state: 'Run', sdFilename: program } })
       const notice = panel(GCodeViewer)
       notice.render()
       let noticeTree = notice.render()
-      const realFile = program.startsWith('/sd/')
-      assert.equal(text(noticeTree).includes('from another window or device'), realFile, program)
+      assert(!/Running\s+after_homing/.test(text(noticeTree)), program)
+      assert(!text(noticeTree).includes('another window or device'))
       ready(true)
       noticeTree = notice.render()
-      assert.equal(nodes(noticeTree).some(node => node?.type === 'button' && text(node).trim() === 'Load'), realFile, `${program}: Load after completion`)
+      assert(!text(noticeTree).includes('Load it to see it here'), program)
       notice.unmount()
       frames.clear()
     }
   }
-  console.log('Resource loading, viewer zoom, plunge visibility, and macro notice checks passed')
+  console.log('Resource loading, viewer zoom, plunge visibility, and viewer notice checks passed')
 } finally {
   disconnect()
   globalThis.fetch = originalFetch
